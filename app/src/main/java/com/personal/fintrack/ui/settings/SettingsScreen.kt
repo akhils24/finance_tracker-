@@ -155,7 +155,7 @@ fun SettingsScreen(onCategories: () -> Unit) {
             )
 
             Text(
-                "FinTrack 0.1.0 · Phase 1",
+                "FinTrack 0.2.0 · Phase 1.1",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(16.dp),

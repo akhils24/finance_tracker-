@@ -15,7 +15,7 @@ val PALETTE: List<Long> = listOf(
 object Defaults {
     /** The user's known accounts (see PLAN.md §2). Editable in the app. */
     fun accounts(): List<Account> = listOf(
-        Account(name = "SBI", type = AccountType.BANK, institution = "SBI", color = 0xFF60A5FA, sortOrder = 1),
+        Account(name = "SBI", type = AccountType.BANK, institution = "SBI", color = 0xFF60A5FA, sortOrder = 1, isReserved = true),
         Account(name = "HDFC Bank", type = AccountType.BANK, institution = "HDFC", color = 0xFF818CF8, sortOrder = 2),
         Account(name = "slice Savings", type = AccountType.BANK, institution = "slice", color = 0xFFF472B6, sortOrder = 3),
         Account(name = "HDFC Pixel Play", type = AccountType.CREDIT_CARD, institution = "HDFC", color = 0xFFA78BFA, sortOrder = 4),
@@ -40,6 +40,7 @@ object Defaults {
             "🎁" to "Gifts",
             "👥" to "Paid to People",
             "🏦" to "EMI & Loans",
+            "🛡️" to "Insurance",
             "📈" to "Investments",
             "❓" to "Other",
         )

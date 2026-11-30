@@ -3,7 +3,7 @@
 A private, fully offline Android app that automatically captures every spend made via UPI, cards and
 wallets, and turns it into bank-wise / category-wise summaries, budgets and insights.
 
-Status: **Phase 1 in progress** (started 2026-11-30)
+Status: **Phase 1.1 built — awaiting phone testing** (2026-11-30)
 
 ---
 
@@ -24,6 +24,11 @@ Status: **Phase 1 in progress** (started 2026-11-30)
 - **Credit:** HDFC Pixel Play credit card (used **only via PayZapp**, not linked to UPI); slice credit line
 - **UPI / payment apps:** Google Pay, BHIM, PayZapp, slice
 - **Email:** Gmail on the same phone (HDFC sends email + SMS alerts; SBI email unreliable)
+- **Money flow:** HDFC is the salary account and is used for all day-to-day spending. After salary, a fixed amount
+  (e.g. ₹8,000) is moved to **SBI, which holds only pot money**: term insurance ₹2,000/month (debited mid-month),
+  health insurance ₹2,000/month towards ₹20,000/year, cover policy ₹1,000/month towards ₹10,000/year.
+  The user defines the pots.
+- **Splits:** pays for groups (e.g. movie for 5) and uses **Google Pay's split feature** to collect shares.
 
 ## 3. Tech stack
 
@@ -129,6 +134,28 @@ Import bank/card statement → "142 matched ✓, 3 missing (→ review), 1 not i
 - Refund ↔ original linking
 - Lent / borrowed with per-person balances
 
+### Splits & people (Phase 1.1)
+- Split a spend equally or by custom amounts with people. **Only your share counts as spending**; the rest is
+  "owed to you".
+- Repayments ("got paid back" / "paid back") are neither income nor spending; they settle a person's balance.
+- Lent / borrowed money between people.
+- People screen: who owes you, who you owe, history, **write off** (unpaid share becomes your spend).
+- Person's UPI ID stored so Phase 2 can auto-match Google Pay split repayments ("Rahul paid you ₹300").
+
+### Pots — money reserved for known future payments (Phase 1.1)
+- An account can be marked **reserved (pot account)**. SBI is one: all its money belongs to pots.
+- Each pot: name, emoji, category, cadence (monthly / yearly / one-time), monthly set-aside, target, due day/date,
+  amount already saved.
+- A transfer into a pot account is split across pots (pre-filled with each pot's monthly amount).
+- A debit from a pot account is linked to a pot and reduces it.
+- **Spend timing (user's choice, option A):** a pot-funded payment counts as spending when it is actually debited.
+  Month-over-month comparisons exclude pot-funded payments, so an annual premium doesn't look like overspending.
+- **Reserved money is never shown as available balance, "you have", or safe-to-spend** (explicit user requirement:
+  seeing it would encourage spending). It is shown separately as "Reserved in pots".
+- Status per pot: ready / on track / short by ₹X / add ₹X more per month.
+- Phase 2 automation: recognise the HDFC → SBI transfer from both banks' SMS and premium debits (insurer name /
+  auto-debit mandate) and link them to pots.
+
 ### Planning
 - Overall + per-category monthly budgets with local alerts at 80% / 100%
 - Savings goals
@@ -167,10 +194,11 @@ Import bank/card statement → "142 matched ✓, 3 missing (→ review), 1 not i
 
 | Phase | Scope | Preview |
 |---|---|---|
-| **1 — Core** | Project setup, encrypted DB & data model, accounts (banks, cards, credit line, cash), categories, manual entry, transactions list, dashboard (account/category/app totals, income, cash flow), app lock, backup/restore, demo data | APK + emulator screenshots |
+| **1 — Core** ✅ | Project setup, encrypted DB & data model, accounts (banks, cards, credit line, cash), categories, manual entry, transactions list, dashboard (account/category/app totals, income, cash flow), app lock, backup/restore, demo data | APK + emulator screenshots |
+| **1.1 — Fixes, splits, pots** | Opening-balance-not-set state, overpaid-card display, clearer labels, realistic demo; splits & people (incl. write-off); pots & reserved accounts | APK |
 | **2 — Auto-capture** | SMS receiver + inbox sweep + history import, parsers (SBI, HDFC bank, HDFC card, slice), notification listener (GPay, BHIM, PayZapp, slice, Gmail), de-dup, review inbox, balances from SMS, onboarding & health check, battery verification | APK on phone |
 | **3 — Planning** | Budgets & safe-to-spend, recurring/subscriptions, bill reminders, large-spend & unknown-debit alerts, QR scan & tag | APK |
-| **4 — Polish** | Widget, QS tile, insights screens, lent/borrowed, goals, tags, receipts, statement import & reconciliation, CSV/Excel export, privacy mode, net worth, weekly summary | APK |
+| **4 — Polish** | Widget, QS tile, insights screens, goals, tags, receipts, statement import & reconciliation, CSV/Excel export, privacy mode, net worth, weekly summary | APK |
 
 ## 9. Inputs still needed from the user
 - [ ] Masked sample SMS: SBI (UPI debit, credit); HDFC (UPI debit, credit, Pixel Play card spend); slice (any)

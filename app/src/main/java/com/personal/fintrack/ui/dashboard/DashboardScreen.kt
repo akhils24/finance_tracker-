@@ -44,7 +44,11 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.personal.fintrack.container
 import com.personal.fintrack.data.Repository
+import com.personal.fintrack.data.model.PotWithBalance
 import com.personal.fintrack.domain.DashboardData
+import com.personal.fintrack.domain.PotStatus
+import com.personal.fintrack.ui.components.balanceDisplay
+import com.personal.fintrack.ui.components.potStateText
 import com.personal.fintrack.domain.Summaries
 import com.personal.fintrack.ui.components.ColorDot
 import com.personal.fintrack.ui.components.Donut
@@ -84,15 +88,19 @@ class DashboardViewModel(repo: Repository) : ViewModel() {
         }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val pots: StateFlow<List<PotWithBalance>> =
+        repo.potsWithBalance().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DashboardScreen(onAdd: () -> Unit, onOpenTxn: (Long) -> Unit, onSeeAll: () -> Unit) {
+fun DashboardScreen(onAdd: () -> Unit, onOpenTxn: (Long) -> Unit, onSeeAll: () -> Unit, onOpenPots: () -> Unit) {
     val repo = LocalContext.current.container.repo
     val vm: DashboardViewModel = viewModel { DashboardViewModel(repo) }
     val period by vm.period.collectAsStateWithLifecycle()
     val data by vm.data.collectAsStateWithLifecycle()
+    val pots by vm.pots.collectAsStateWithLifecycle()
     var showRangePicker by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -145,6 +153,7 @@ fun DashboardScreen(onAdd: () -> Unit, onOpenTxn: (Long) -> Unit, onSeeAll: () -
                     item { CategoryCard(d) }
                     if (d.byApp.isNotEmpty()) item { AppsCard(d) }
                 }
+                if (pots.isNotEmpty()) item { PotsCard(pots, onOpenPots) }
                 if (d.recent.isNotEmpty()) {
                     item {
                         SectionCard("Recent", action = { TextButton(onClick = onSeeAll) { Text("See all") } }) {
@@ -191,9 +200,17 @@ private fun SummaryCard(d: DashboardData) {
         d.changePct?.let { pct ->
             val up = pct > 0
             Text(
-                "${if (up) "▲" else "▼"} ${kotlin.math.abs(pct)}% vs previous period",
+                "${if (up) "▲" else "▼"} ${kotlin.math.abs(pct)}% vs previous period" +
+                    if (d.potFundedPaise > 0 || d.prevPotFundedPaise > 0) " (excluding pot payments)" else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = if (up) money.warning else money.income,
+            )
+        }
+        if (d.potFundedPaise > 0) {
+            Text(
+                "Includes ${Money.format(d.potFundedPaise)} paid from pots — money you set aside earlier",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -223,11 +240,12 @@ private fun AccountsCard(d: DashboardData) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             d.byAccount.forEach { s ->
                 val a = s.account.account
-                val balance = s.account.balancePaise
-                val sub = if (a.type.isCredit) {
-                    "Outstanding ${Money.format(maxOf(0, -balance))} · ${s.count} spends"
-                } else {
-                    "Balance ${Money.format(balance)} · ${s.count} spends"
+                val shown = balanceDisplay(s.account)
+                val sub = when {
+                    // Pot money is never presented as a balance you can use.
+                    a.isReserved -> "🔒 Pot account · ${s.count} payments"
+                    !a.openingBalanceSet -> "Balance not set · ${s.count} spends"
+                    else -> "${shown.caption.replaceFirstChar { it.uppercase() }} ${shown.value} · ${s.count} spends"
                 }
                 ShareBar(
                     leading = { IconBadge(accountTypeIcon(a.type), a.color, 36.dp) },
@@ -270,6 +288,25 @@ private fun AppsCard(d: DashboardData) {
                     fraction = s.amountPaise.toFloat() / max,
                     color = s.color,
                     modifier = Modifier,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PotsCard(pots: List<PotWithBalance>, onOpen: () -> Unit) {
+    SectionCard("Pots", action = { TextButton(onClick = onOpen) { Text("Manage") } }) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            pots.forEach { p ->
+                val progress = PotStatus.progress(p.pot, p.balancePaise)
+                ShareBar(
+                    leading = { IconBadge(p.pot.icon, p.pot.color, 36.dp) },
+                    label = p.pot.name,
+                    sub = "${Money.format(p.balancePaise)} of ${Money.format(progress.targetPaise)} · ${potStateText(progress.state)}",
+                    amountPaise = p.balancePaise,
+                    fraction = progress.fraction(p.balancePaise),
+                    color = p.pot.color,
                 )
             }
         }

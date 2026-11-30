@@ -27,7 +27,7 @@ class AppContainer(app: Application) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val settings = AppSettings(app)
     val db: AppDatabase by lazy { AppDatabase.build(app) }
-    val repo: Repository by lazy { Repository(db) }
+    val repo: Repository by lazy { Repository(db, app.getSharedPreferences("demo", Context.MODE_PRIVATE)) }
     val backup: BackupManager by lazy { BackupManager(app, db) }
 }
 

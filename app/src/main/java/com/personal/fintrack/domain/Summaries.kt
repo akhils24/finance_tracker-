@@ -27,6 +27,9 @@ data class DashboardData(
     val spentPaise: Long,
     val incomePaise: Long,
     val prevSpentPaise: Long,
+    /** Part of [spentPaise] paid from pots (money set aside earlier, e.g. an annual premium). */
+    val potFundedPaise: Long,
+    val prevPotFundedPaise: Long,
     val txnCount: Int,
     val byAccount: List<AccountSummary>,
     val byCategory: List<Share>,
@@ -35,21 +38,27 @@ data class DashboardData(
 ) {
     val netPaise: Long get() = incomePaise - spentPaise
 
-    /** % change vs previous period; null when there is nothing to compare with. */
+    /**
+     * % change vs previous period, ignoring pot-funded payments so an annual premium
+     * doesn't look like overspending. Null when there is nothing to compare with.
+     */
     val changePct: Int?
-        get() = if (prevSpentPaise <= 0) null
-        else (((spentPaise - prevSpentPaise) * 100.0) / prevSpentPaise).toInt()
+        get() {
+            val now = spentPaise - potFundedPaise
+            val before = prevSpentPaise - prevPotFundedPaise
+            return if (before <= 0) null else (((now - before) * 100.0) / before).toInt()
+        }
 }
 
 object Summaries {
     /**
-     * How much a row adds to "spending": spends count, refunds reduce it.
-     * Transfers (own accounts, ATM, card bill), income and excluded categories don't count.
+     * How much a row adds to "spending": spends count (only *your share* of a split), refunds reduce it.
+     * Transfers (own accounts, ATM, card bill), income, lending/repayments and excluded categories don't count.
      */
     fun spendDelta(row: TxnRow): Long {
         if (row.txn.status != TxnStatus.CONFIRMED || row.categoryExcluded == true) return 0
         return when (row.txn.kind) {
-            TxnKind.SPEND -> row.txn.amountPaise
+            TxnKind.SPEND -> row.mySharePaise
             TxnKind.REFUND -> -row.txn.amountPaise
             else -> 0
         }
@@ -105,6 +114,8 @@ object Summaries {
             spentPaise = rows.sumOf(::spendDelta),
             incomePaise = rows.filter(::isIncome).sumOf { it.txn.amountPaise },
             prevSpentPaise = previousRows.sumOf(::spendDelta),
+            potFundedPaise = rows.filter { it.txn.potId != null }.sumOf(::spendDelta),
+            prevPotFundedPaise = previousRows.filter { it.txn.potId != null }.sumOf(::spendDelta),
             txnCount = rows.size,
             byAccount = byAccount,
             byCategory = byCategory,

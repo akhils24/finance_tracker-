@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personal.fintrack.data.model.AccountType
+import com.personal.fintrack.data.model.AccountWithBalance
 import com.personal.fintrack.data.model.TxnKind
 import com.personal.fintrack.data.model.TxnRow
 import com.personal.fintrack.ui.theme.LocalMoneyColors
@@ -114,20 +115,33 @@ fun TxnAmount(kind: TxnKind, paise: Long, modifier: Modifier = Modifier) {
     )
 }
 
+fun txnTitle(row: TxnRow): String {
+    val t = row.txn
+    val person = row.personName ?: "someone"
+    return when (t.kind) {
+        TxnKind.TRANSFER -> t.payeeName ?: "Transfer"
+        TxnKind.REPAYMENT_RECEIVED -> "$person paid you back"
+        TxnKind.REPAYMENT_MADE -> "You paid $person back"
+        TxnKind.LENT -> "Lent to $person"
+        TxnKind.BORROWED -> "Borrowed from $person"
+        else -> t.payeeName ?: row.categoryName ?: t.kind.label
+    }
+}
+
 @Composable
 fun TxnListItem(row: TxnRow, onClick: () -> Unit, showDate: Boolean = false) {
     val t = row.txn
-    val title = when (t.kind) {
-        TxnKind.TRANSFER -> t.payeeName ?: "Transfer"
-        else -> t.payeeName ?: row.categoryName ?: t.kind.label
-    }
     val subtitle = buildString {
-        if (t.kind == TxnKind.TRANSFER) append("${row.accountName} → ${row.counterAccountName ?: "?"}")
-        else {
-            append(row.categoryName ?: "Uncategorised")
-            append(" · ")
-            append(row.accountName)
+        when {
+            t.kind == TxnKind.TRANSFER -> append("${row.accountName} → ${row.counterAccountName ?: "?"}")
+            t.kind.needsPerson -> append(row.accountName)
+            else -> {
+                append(row.categoryName ?: "Uncategorised")
+                append(" · ")
+                append(row.accountName)
+            }
         }
+        row.potName?.let { append(" · from $it pot") }
         if (showDate) append(" · ${Dates.date(t.timestamp)}") else append(" · ${Dates.time(t.timestamp)}")
     }
     Row(
@@ -137,11 +151,14 @@ fun TxnListItem(row: TxnRow, onClick: () -> Unit, showDate: Boolean = false) {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (t.kind == TxnKind.TRANSFER) IconBadge("🔁", 0xFF94A3B8)
-        else IconBadge(row.categoryIcon ?: "❔", row.categoryColor ?: 0xFF94A3B8)
+        when {
+            t.kind == TxnKind.TRANSFER -> IconBadge("🔁", 0xFF94A3B8)
+            t.kind.needsPerson -> IconBadge("👥", 0xFF60A5FA)
+            else -> IconBadge(row.categoryIcon ?: "❔", row.categoryColor ?: 0xFF94A3B8)
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(txnTitle(row), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -151,8 +168,47 @@ fun TxnListItem(row: TxnRow, onClick: () -> Unit, showDate: Boolean = false) {
             )
         }
         Spacer(Modifier.width(8.dp))
-        TxnAmount(t.kind, t.amountPaise)
+        Column(horizontalAlignment = Alignment.End) {
+            TxnAmount(t.kind, t.amountPaise)
+            if (row.splitCount > 0) {
+                Text(
+                    "your share ${Money.format(row.mySharePaise)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
+}
+
+enum class BalanceTone { NORMAL, OWED, MUTED, ACTION }
+
+data class BalanceDisplay(val value: String, val caption: String, val tone: BalanceTone)
+
+/**
+ * One rule for showing an account's money everywhere:
+ *  - opening balance never entered → "Set balance" (never a made-up number)
+ *  - pot account → shown only as reserved, never as spendable balance
+ *  - credit → "outstanding", or "extra paid" if overpaid
+ */
+fun balanceDisplay(a: AccountWithBalance): BalanceDisplay {
+    val acc = a.account
+    val b = a.balancePaise
+    return when {
+        !acc.openingBalanceSet -> BalanceDisplay("Set balance", "not set yet", BalanceTone.ACTION)
+        acc.isReserved -> BalanceDisplay("🔒 " + Money.format(b), "reserved in pots", BalanceTone.MUTED)
+        acc.type.isCredit && b > 0 -> BalanceDisplay(Money.format(b), "extra paid", BalanceTone.NORMAL)
+        acc.type.isCredit -> BalanceDisplay(Money.format(-b), "outstanding", BalanceTone.OWED)
+        else -> BalanceDisplay(Money.format(b), "balance", BalanceTone.NORMAL)
+    }
+}
+
+@Composable
+fun BalanceTone.color(): Color = when (this) {
+    BalanceTone.NORMAL -> MaterialTheme.colorScheme.onSurface
+    BalanceTone.OWED -> LocalMoneyColors.current.warning
+    BalanceTone.MUTED -> MaterialTheme.colorScheme.onSurfaceVariant
+    BalanceTone.ACTION -> MaterialTheme.colorScheme.primary
 }
 
 /** Read-only dropdown for picking one option. */

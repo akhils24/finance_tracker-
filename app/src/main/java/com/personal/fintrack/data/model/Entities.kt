@@ -1,5 +1,6 @@
 package com.personal.fintrack.data.model
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
@@ -22,10 +23,11 @@ enum class AccountType(val label: String) {
 
 /**
  * What a transaction means. Money direction is derived from this:
- *  - SPEND, LENT           → money leaves [Txn.accountId]
- *  - INCOME, REFUND, BORROWED → money enters [Txn.accountId]
- *  - TRANSFER              → leaves [Txn.accountId], enters [Txn.counterAccountId]
+ *  - SPEND, LENT, REPAYMENT_MADE                  → money leaves [Txn.accountId]
+ *  - INCOME, REFUND, BORROWED, REPAYMENT_RECEIVED → money enters [Txn.accountId]
+ *  - TRANSFER → leaves [Txn.accountId], enters [Txn.counterAccountId]
  *    (covers own-account transfers, ATM withdrawals to Cash, credit-card bill payments)
+ * LENT / BORROWED / REPAYMENT_* always have a [Txn.personId] and are neither income nor spending.
  */
 enum class TxnKind(val label: String) {
     SPEND("Spend"),
@@ -33,10 +35,15 @@ enum class TxnKind(val label: String) {
     TRANSFER("Transfer"),
     REFUND("Refund"),
     LENT("Lent"),
-    BORROWED("Borrowed");
+    BORROWED("Borrowed"),
+    REPAYMENT_RECEIVED("Got paid back"),
+    REPAYMENT_MADE("Paid back");
 
-    val isInflow: Boolean get() = this == INCOME || this == REFUND || this == BORROWED
+    val isInflow: Boolean get() = this == INCOME || this == REFUND || this == BORROWED || this == REPAYMENT_RECEIVED
+    val needsPerson: Boolean get() = this == LENT || this == BORROWED || this == REPAYMENT_RECEIVED || this == REPAYMENT_MADE
 }
+
+enum class PotCadence(val label: String) { MONTHLY("Every month"), YEARLY("Every year"), ONCE("One time") }
 
 enum class TxnStatus { CONFIRMED, NEEDS_REVIEW }
 
@@ -76,6 +83,10 @@ data class Account(
     val color: Long = 0xFF5EEAD4,
     val archived: Boolean = false,
     val sortOrder: Int = 0,
+    /** False until the user enters an opening balance — the UI then shows "Set balance" instead of a guess. */
+    @ColumnInfo(defaultValue = "0") val openingBalanceSet: Boolean = false,
+    /** Pot account: all money here is reserved and is NEVER shown as available/spendable. */
+    @ColumnInfo(defaultValue = "0") val isReserved: Boolean = false,
 )
 
 @Serializable
@@ -101,6 +112,8 @@ data class Category(
         Index("counterAccountId"),
         Index("categoryId"),
         Index("upiRef"),
+        Index("personId"),
+        Index("potId"),
     ],
 )
 data class Txn(
@@ -124,6 +137,68 @@ data class Txn(
     val source: TxnSource = TxnSource.MANUAL,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    /** The other person for LENT / BORROWED / REPAYMENT_* kinds. */
+    val personId: Long? = null,
+    /** For a spend from a pot account: the pot it was paid from. */
+    val potId: Long? = null,
+)
+
+@Serializable
+@Entity(tableName = "people")
+data class Person(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    /** Used in Phase 2 to match incoming Google Pay repayments. */
+    val upiId: String? = null,
+    val archived: Boolean = false,
+)
+
+/** Someone else's share of a split spend. Your share = total − sum of others' effective shares. */
+@Serializable
+@Entity(tableName = "split_shares", indices = [Index("txnId"), Index("personId")])
+data class SplitShare(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val txnId: Long,
+    val personId: Long,
+    val amountPaise: Long,
+    /** Part of this share you've given up on collecting; it becomes your spend. */
+    val writtenOffPaise: Long = 0,
+)
+
+@Serializable
+@Entity(tableName = "pots", indices = [Index("accountId")])
+data class Pot(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val name: String,
+    val icon: String,
+    val color: Long,
+    /** Category used for payments made from this pot (e.g. Insurance). */
+    val categoryId: Long? = null,
+    val cadence: PotCadence,
+    /** How much is set aside every month. */
+    val monthlyPaise: Long,
+    /** Amount needed by the due date (yearly / one-time pots). For monthly pots it equals [monthlyPaise]. */
+    val targetPaise: Long? = null,
+    /** Monthly pots: day of month the payment is debited. */
+    val dueDay: Int? = null,
+    /** Yearly / one-time pots: due date as epoch day. Yearly dates roll forward automatically. */
+    val dueEpochDay: Long? = null,
+    /** Already saved when tracking started. */
+    val openingPaise: Long = 0,
+    val archived: Boolean = false,
+    val sortOrder: Int = 0,
+)
+
+/** Money put into a pot, usually as part of a transfer into the pot account. */
+@Serializable
+@Entity(tableName = "pot_allocations", indices = [Index("potId"), Index("txnId")])
+data class PotAllocation(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val potId: Long,
+    val txnId: Long? = null,
+    val amountPaise: Long,
+    val timestamp: Long,
 )
 
 /** Every captured message, kept verbatim so it can be re-parsed later (Phase 2). */
@@ -167,4 +242,24 @@ data class TxnRow(
     val categoryIcon: String?,
     val categoryColor: Long?,
     val categoryExcluded: Boolean?,
+    /** Sum of other people's (not written-off) shares if this spend was split. */
+    val splitOthersPaise: Long = 0,
+    val splitCount: Int = 0,
+    val personName: String? = null,
+    val potName: String? = null,
+) {
+    /** What this transaction cost *you*: the whole amount unless it was split. */
+    val mySharePaise: Long get() = txn.amountPaise - splitOthersPaise
+}
+
+data class PersonWithBalance(
+    @Embedded val person: Person,
+    /** Positive: they owe you. Negative: you owe them. */
+    val owesMePaise: Long,
+)
+
+data class PotWithBalance(
+    @Embedded val pot: Pot,
+    val balancePaise: Long,
+    val accountName: String,
 )

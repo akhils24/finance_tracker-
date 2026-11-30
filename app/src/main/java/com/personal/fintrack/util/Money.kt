@@ -38,5 +38,12 @@ object Money {
         return runCatching { bd.movePointRight(2).longValueExact() }.getOrNull()
     }
 
+    /** Like [parse] but accepts 0 (e.g. an opening balance or "nothing owed"). Blank → null. */
+    fun parseAllowZero(input: String): Long? {
+        val bd = input.replace(",", "").replace("₹", "").trim().toBigDecimalOrNull() ?: return null
+        if (bd.signum() < 0 || bd.scale() > 2) return null
+        return runCatching { bd.movePointRight(2).longValueExact() }.getOrNull()
+    }
+
     fun toInput(paise: Long): String = BigDecimal.valueOf(paise, 2).stripTrailingZeros().toPlainString()
 }

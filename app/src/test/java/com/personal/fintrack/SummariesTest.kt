@@ -28,12 +28,36 @@ class SummariesTest {
     private fun row(
         rupees: Long, kind: TxnKind, account: Account = sbi, categoryId: Long? = 10,
         excluded: Boolean = false, status: TxnStatus = TxnStatus.CONFIRMED, app: PayApp = PayApp.GPAY,
+        othersRupees: Long = 0, splitCount: Int = 0, potId: Long? = null,
     ) = TxnRow(
         txn = Txn(amountPaise = rupees * 100, kind = kind, accountId = account.id, categoryId = categoryId,
-            timestamp = 0, payApp = app, status = status),
+            timestamp = 0, payApp = app, status = status, potId = potId),
         accountName = account.name, accountType = account.type, counterAccountName = null,
         categoryName = "Food", categoryIcon = "🍔", categoryColor = 0xFF000000, categoryExcluded = excluded,
+        splitOthersPaise = othersRupees * 100, splitCount = splitCount,
     )
+
+    @Test fun `split spend counts only my share and repayments are not income`() {
+        val rows = listOf(
+            row(1500, TxnKind.SPEND, othersRupees = 1200, splitCount = 4), // movie for 5
+            row(300, TxnKind.REPAYMENT_RECEIVED, categoryId = null),
+            row(300, TxnKind.REPAYMENT_RECEIVED, categoryId = null),
+            row(1000, TxnKind.LENT, categoryId = null),
+        )
+        val d = Summaries.build(Period.of(PeriodType.MONTH), rows, emptyList(), emptyList())
+        assertEquals(300_00L, d.spentPaise)
+        assertEquals(0L, d.incomePaise)
+        assertEquals(300_00L, d.byCategory.single().amountPaise)
+    }
+
+    @Test fun `pot-funded premium counts as spent but not in month comparison`() {
+        val cur = listOf(row(1000, TxnKind.SPEND), row(20_000, TxnKind.SPEND, potId = 7))
+        val prev = listOf(row(1000, TxnKind.SPEND))
+        val d = Summaries.build(Period.of(PeriodType.MONTH), cur, prev, emptyList())
+        assertEquals(21_000_00L, d.spentPaise)
+        assertEquals(20_000_00L, d.potFundedPaise)
+        assertEquals(0, d.changePct)
+    }
 
     @Test fun `spends count, refunds reduce, transfers and income do not count`() {
         val rows = listOf(
@@ -114,7 +138,15 @@ class SummariesTest {
     @Test fun `demo data is tagged and references real accounts`() {
         val accounts = Defaults.accounts().mapIndexed { i, a -> a.copy(id = i + 1L) }
         val categories = Defaults.categories().mapIndexed { i, c -> c.copy(id = i + 1L) }
-        val txns = DemoData.generate(accounts, categories)
+        val entries = DemoData.generate(accounts, categories, today = LocalDate.of(2026, 11, 30))
+        val txns = entries.map { it.txn }
+        // Allocations never exceed their transfer; shares never exceed their spend.
+        assertTrue(entries.all { e -> e.allocations.sumOf { it.second } <= e.txn.amountPaise })
+        assertTrue(entries.all { e -> e.shares.sumOf { it.second } <= e.txn.amountPaise })
+        assertTrue(entries.any { it.shares.isNotEmpty() } && entries.any { it.allocations.isNotEmpty() })
+        // Pot account (SBI) is only used for pot money: transfers in and pot payments.
+        val sbiId = accounts.first { it.name == "SBI" }.id
+        assertTrue(entries.filter { it.txn.accountId == sbiId }.all { it.potName != null })
         assertTrue(txns.size > 100)
         assertTrue(txns.all { it.source == TxnSource.DEMO })
         val ids = accounts.map { it.id }.toSet()

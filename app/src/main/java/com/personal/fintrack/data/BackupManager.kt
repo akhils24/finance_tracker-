@@ -7,6 +7,10 @@ import com.personal.fintrack.data.db.AppDatabase
 import com.personal.fintrack.data.model.Account
 import com.personal.fintrack.data.model.Category
 import com.personal.fintrack.data.model.MerchantRule
+import com.personal.fintrack.data.model.Person
+import com.personal.fintrack.data.model.Pot
+import com.personal.fintrack.data.model.PotAllocation
+import com.personal.fintrack.data.model.SplitShare
 import com.personal.fintrack.data.model.RawMessage
 import com.personal.fintrack.data.model.Txn
 import kotlinx.serialization.Serializable
@@ -28,6 +32,11 @@ private data class BackupPayload(
     val transactions: List<Txn>,
     val rawMessages: List<RawMessage>,
     val merchantRules: List<MerchantRule>,
+    // Added in app 0.2 — default to empty so older backups still restore.
+    val people: List<Person> = emptyList(),
+    val splitShares: List<SplitShare> = emptyList(),
+    val pots: List<Pot> = emptyList(),
+    val potAllocations: List<PotAllocation> = emptyList(),
 )
 
 data class BackupSummary(val accounts: Int, val transactions: Int)
@@ -52,6 +61,10 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
             transactions = db.txns().all(),
             rawMessages = db.rawMessages().all(),
             merchantRules = db.merchantRules().all(),
+            people = db.people().all(),
+            splitShares = db.splits().all(),
+            pots = db.pots().all(),
+            potAllocations = db.pots().allAllocations(),
         )
         val plain = json.encodeToString(BackupPayload.serializer(), payload).toByteArray()
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -86,6 +99,7 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
         }
         val payload = json.decodeFromString(BackupPayload.serializer(), plain.decodeToString())
         db.withTransaction {
+            db.splits().clear(); db.pots().clearAllocations(); db.pots().clear(); db.people().clear()
             db.txns().clear(); db.rawMessages().clear(); db.merchantRules().clear()
             db.accounts().clear(); db.categories().clear()
             db.accounts().insertAll(payload.accounts)
@@ -93,6 +107,10 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
             db.txns().insertAll(payload.transactions)
             db.rawMessages().insertAll(payload.rawMessages)
             db.merchantRules().insertAll(payload.merchantRules)
+            db.people().insertAll(payload.people)
+            db.splits().insertAll(payload.splitShares)
+            db.pots().insertAll(payload.pots)
+            db.pots().insertAllocations(payload.potAllocations)
         }
         return BackupSummary(payload.accounts.size, payload.transactions.size)
     }
