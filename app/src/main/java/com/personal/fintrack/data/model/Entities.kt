@@ -43,7 +43,14 @@ enum class TxnKind(val label: String) {
     val needsPerson: Boolean get() = this == LENT || this == BORROWED || this == REPAYMENT_RECEIVED || this == REPAYMENT_MADE
 }
 
-enum class PotCadence(val label: String) { MONTHLY("Every month"), YEARLY("Every year"), ONCE("One time") }
+enum class PotCadence(val label: String, val short: String) {
+    MONTHLY("Due every month", "Monthly"),
+    YEARLY("Due every year", "Yearly"),
+    ONCE("Due once", "One time"),
+
+    /** Save up to a target with no due date (e.g. emergency fund). */
+    SAVE_UP("Save up to a target", "Save up"),
+}
 
 enum class TxnStatus { CONFIRMED, NEEDS_REVIEW }
 
@@ -59,6 +66,7 @@ enum class PayApp(val label: String) {
     SLICE("slice"),
     PHONEPE("PhonePe"),
     PAYTM("Paytm"),
+    UPI_UNKNOWN("UPI (app unknown)"),
     OTHER("Other app"),
 }
 
@@ -101,6 +109,8 @@ data class Category(
     val excludedFromSpend: Boolean = false,
     val archived: Boolean = false,
     val sortOrder: Int = 0,
+    /** Monthly spending limit (expense categories). Null = no limit. The monthly limit is the sum of these. */
+    val monthlyLimitPaise: Long? = null,
 )
 
 @Serializable
@@ -141,6 +151,16 @@ data class Txn(
     val personId: Long? = null,
     /** For a spend from a pot account: the pot it was paid from. */
     val potId: Long? = null,
+    /**
+     * Set when an auto-captured message named an account we couldn't match for sure,
+     * as "INSTITUTION|LAST4|BANK_ACCOUNT|CREDIT_CARD|UNKNOWN". Cleared once the user picks the account.
+     */
+    val accountHint: String? = null,
+    /**
+     * Income only: the month this income is for, as yyyymm (e.g. 202701). Null = automatic
+     * (salary in the last days of a month counts for the next month — see domain/Planning.kt).
+     */
+    val incomeMonth: Int? = null,
 )
 
 @Serializable
@@ -203,12 +223,16 @@ data class PotAllocation(
 
 /** Every captured message, kept verbatim so it can be re-parsed later (Phase 2). */
 @Serializable
-@Entity(tableName = "raw_messages", indices = [Index("receivedAt"), Index("transactionId")])
+@Entity(tableName = "raw_messages", indices = [Index("receivedAt"), Index("transactionId"), Index("fingerprint")])
 data class RawMessage(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val source: TxnSource,
     val sender: String,
     val body: String,
+    /** Notification title (Gmail: sender name; Google Pay: "X paid you ₹100"). */
+    val title: String? = null,
+    /** Hash of source+sender+title+body, used to skip the same message arriving twice. */
+    @ColumnInfo(defaultValue = "") val fingerprint: String = "",
     val receivedAt: Long,
     val parseStatus: ParseStatus = ParseStatus.PENDING,
     val parserId: String? = null,
@@ -224,6 +248,8 @@ data class MerchantRule(
     val pattern: String,
     val categoryId: Long,
     val learned: Boolean = true,
+    /** Payments to this payee from a pot account come from this pot (e.g. HDFC Life → Term insurance). */
+    val potId: Long? = null,
 )
 
 // ---- Query result types ----

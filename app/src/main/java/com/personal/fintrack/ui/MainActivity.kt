@@ -30,6 +30,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.fintrack.container
 import com.personal.fintrack.ui.theme.FinTrackTheme
+import kotlinx.coroutines.launch
 
 /** FragmentActivity (not ComponentActivity) because BiometricPrompt requires it. */
 class MainActivity : FragmentActivity() {
@@ -51,6 +52,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Catch any bank SMS the live receiver missed (cheap: reads only messages newer than the last check).
+        container.appScope.launch { runCatching { container.smsSweeper.sweep() } }
         // Re-lock if the app was in the background for more than 30 seconds.
         if (backgroundedAt != 0L && SystemClock.elapsedRealtime() - backgroundedAt > RELOCK_AFTER_MS && lockAvailable()) {
             locked = true

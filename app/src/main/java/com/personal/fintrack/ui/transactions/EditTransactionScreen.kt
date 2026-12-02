@@ -70,6 +70,11 @@ import com.personal.fintrack.data.model.PayApp
 import com.personal.fintrack.data.model.Person
 import com.personal.fintrack.data.model.Pot
 import com.personal.fintrack.data.model.PotAllocation
+import com.personal.fintrack.data.model.RawMessage
+import com.personal.fintrack.data.model.TxnStatus
+import com.personal.fintrack.capture.AccountHint
+import com.personal.fintrack.util.Dates
+import com.personal.fintrack.domain.Planning
 import com.personal.fintrack.data.model.SplitShare
 import com.personal.fintrack.data.model.Txn
 import com.personal.fintrack.data.model.TxnKind
@@ -87,6 +92,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.YearMonth
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
@@ -126,6 +132,8 @@ class EditTxnViewModel(private val repo: Repository, private val id: Long, prefi
     var note by mutableStateOf("")
     var tags by mutableStateOf("")
     var showErrors by mutableStateOf(false)
+    /** Income only: month chosen by the user (yyyymm); null = automatic (see Planning.autoIncomeMonth). */
+    var incomeMonthOverride by mutableStateOf<Int?>(null)
 
     // Split
     var splitOn by mutableStateOf(false)
@@ -137,8 +145,15 @@ class EditTxnViewModel(private val repo: Repository, private val id: Long, prefi
     val allocations = mutableStateMapOf<Long, String>()
     private var allocationsTouched = !isNew
 
-    private var original: Txn? = null
+    var original: Txn? = null
+        private set
     private var categoryTouched = !isNew
+
+    /** The bank SMS / notifications this transaction was built from (auto-captured only). */
+    var sourceMessages by mutableStateOf<List<RawMessage>>(emptyList())
+        private set
+    var accountHint by mutableStateOf<AccountHint?>(null)
+        private set
     private var suggestJob: Job? = null
 
     val accounts: StateFlow<List<Account>> = repo.allAccounts().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -164,6 +179,7 @@ class EditTxnViewModel(private val repo: Repository, private val id: Long, prefi
                 time = dt.toLocalTime()
                 note = t.note.orEmpty()
                 tags = t.tags.split(",").filter { it.isNotBlank() }.joinToString(" ") { "#$it" }
+                incomeMonthOverride = t.incomeMonth
             }
             val shares = repo.splitsForTxn(id)
             if (shares.isNotEmpty()) {
@@ -178,11 +194,23 @@ class EditTxnViewModel(private val repo: Repository, private val id: Long, prefi
                 }
             }
             repo.allocationsForTxn(id).forEach { allocations[it.potId] = Money.toInput(it.amountPaise) }
+            sourceMessages = repo.rawForTxn(id)
+            accountHint = AccountHint.decode(original?.accountHint)
             loaded = true
         }
     }
 
     val amountPaise: Long? get() = Money.parse(amount)
+
+    // ---- Which month an income counts for ----
+    private val isSalaryCategory: Boolean
+        get() = categories.value.firstOrNull { it.id == categoryId }?.name?.contains("salary", ignoreCase = true) == true
+    val autoIncomeMonth: YearMonth get() = Planning.autoIncomeMonth(date, isSalaryCategory)
+    val incomeMonth: YearMonth get() = incomeMonthOverride?.let(Planning::monthOf) ?: autoIncomeMonth
+
+    fun pickIncomeMonth(month: YearMonth) {
+        incomeMonthOverride = if (month == autoIncomeMonth) null else Planning.key(month)
+    }
 
     // ---- Split maths ----
     /** Others' shares in paise, or null if a custom amount is invalid. */
@@ -309,6 +337,7 @@ class EditTxnViewModel(private val repo: Repository, private val id: Long, prefi
                 note = note.trim().ifEmpty { null },
                 tags = tags.split(" ", ",").map { it.trim().removePrefix("#").lowercase() }
                     .filter { it.isNotEmpty() }.distinct().joinToString(","),
+                incomeMonth = if (kind == TxnKind.INCOME) incomeMonthOverride else null,
             ),
             shares = shares,
             allocations = allocs,
@@ -410,6 +439,13 @@ fun EditTransactionScreen(id: Long, prefill: TxnPrefill = TxnPrefill(), onDone: 
                 }
             }
 
+            vm.accountHint?.let { h ->
+                Text(
+                    "The bank message mentions ${h.label()}. Pick the right account — the app will remember it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             Dropdown(
                 label = when {
                     vm.kind == TxnKind.TRANSFER -> "From account"
@@ -481,6 +517,27 @@ fun EditTransactionScreen(id: Long, prefill: TxnPrefill = TxnPrefill(), onDone: 
                 }
             }
 
+            if (vm.kind == TxnKind.INCOME) {
+                val fmt = DateTimeFormatter.ofPattern("MMMM yyyy")
+                val thisMonth = YearMonth.from(vm.date)
+                Text("Counts for", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(thisMonth, thisMonth.plusMonths(1)).forEach { m ->
+                        FilterChip(
+                            selected = vm.incomeMonth == m,
+                            onClick = { vm.pickIncomeMonth(m) },
+                            label = { Text(m.format(fmt) + if (m == vm.autoIncomeMonth) " (auto)" else "") },
+                        )
+                    }
+                }
+                if (vm.autoIncomeMonth != thisMonth) {
+                    Text(
+                        "Salary in the last ${Planning.SALARY_WINDOW_DAYS} days of a month is next month's money.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             if (vm.kind == TxnKind.SPEND) {
                 SplitSection(vm, people, onAddPerson = { addPersonFor = "split" })
             }
@@ -522,7 +579,9 @@ fun EditTransactionScreen(id: Long, prefill: TxnPrefill = TxnPrefill(), onDone: 
             Button(
                 onClick = { scope.launch { if (vm.save()) onDone() } },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text("Save") }
+            ) { Text(if (vm.original?.status == TxnStatus.NEEDS_REVIEW) "Confirm" else "Save") }
+
+            if (vm.sourceMessages.isNotEmpty()) SourceMessages(vm.sourceMessages)
         }
     }
 
@@ -677,5 +736,27 @@ private fun AllocationSection(vm: EditTxnViewModel, potsInAccount: List<Pot>) {
         val left = (vm.amountPaise ?: 0) - vm.allocatedPaise
         if (left > 0) Help("${Money.format(left)} not put in any pot")
         vm.allocationError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+@Composable
+private fun SourceMessages(messages: List<RawMessage>) {
+    var open by remember { mutableStateOf(false) }
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Captured from ${messages.size} ${if (messages.size == 1) "message" else "messages"}", Modifier.weight(1f))
+            TextButton(onClick = { open = !open }) { Text(if (open) "Hide" else "Show") }
+        }
+        if (open) {
+            messages.forEach { m ->
+                val from = when (m.source) {
+                    com.personal.fintrack.data.model.TxnSource.SMS -> "SMS · ${m.sender}"
+                    com.personal.fintrack.data.model.TxnSource.EMAIL_PREVIEW -> "Email · ${m.title.orEmpty()}"
+                    else -> "Notification · ${m.title.orEmpty()}"
+                }
+                Text("$from · ${Dates.date(m.receivedAt)} ${Dates.time(m.receivedAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Text(m.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }

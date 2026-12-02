@@ -50,7 +50,7 @@ private enum class PasswordMode { EXPORT, RESTORE }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onCategories: () -> Unit) {
+fun SettingsScreen(onCategories: () -> Unit, onCapture: () -> Unit, onReview: () -> Unit) {
     val c = LocalContext.current.container
     val appLock by c.settings.appLock.collectAsStateWithLifecycle()
     val theme by c.settings.theme.collectAsStateWithLifecycle()
@@ -106,6 +106,19 @@ fun SettingsScreen(onCategories: () -> Unit) {
             )
 
             HorizontalDivider()
+            Header("Automatic capture")
+            ListItem(
+                modifier = Modifier.clickable(onClick = onCapture),
+                headlineContent = { Text("Bank SMS & payment notifications") },
+                supportingContent = { Text("Permissions, status, and importing past SMS") },
+            )
+            ListItem(
+                modifier = Modifier.clickable(onClick = onReview),
+                headlineContent = { Text("Review inbox") },
+                supportingContent = { Text("Captured payments waiting for a quick check") },
+            )
+
+            HorizontalDivider()
             Header("Appearance")
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Dropdown("Theme", ThemeMode.entries, theme, { it.label }, c.settings::setTheme)
@@ -155,7 +168,7 @@ fun SettingsScreen(onCategories: () -> Unit) {
             )
 
             Text(
-                "FinTrack 0.2.0 · Phase 1.1",
+                "FinTrack 0.4.0 · Phase 3a",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(16.dp),

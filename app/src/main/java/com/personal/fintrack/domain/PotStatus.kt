@@ -20,6 +20,15 @@ sealed interface PotState {
 
     /** One-time pot whose date has passed. */
     data object Overdue : PotState
+
+    /**
+     * No due date (save-up pot, or a yearly / one-time pot with the date switched off): just progress.
+     * [monthsToGo] is null when nothing is set aside each month.
+     */
+    data class Saving(val stillNeededPaise: Long, val monthsToGo: Long?) : PotState
+
+    /** Save-up / no-date pot that has reached its target. */
+    data object Reached : PotState
 }
 
 data class PotProgress(
@@ -45,6 +54,14 @@ object PotStatus {
             due
         }
         PotCadence.ONCE -> pot.dueEpochDay?.let(LocalDate::ofEpochDay)
+        PotCadence.SAVE_UP -> null
+    }
+
+    /** True when the pot has no due date: it only tracks progress towards its target. */
+    fun hasNoDueDate(pot: Pot): Boolean = when (pot.cadence) {
+        PotCadence.MONTHLY -> false
+        PotCadence.SAVE_UP -> true
+        PotCadence.YEARLY, PotCadence.ONCE -> pot.dueEpochDay == null
     }
 
     fun progress(pot: Pot, balancePaise: Long, today: LocalDate = LocalDate.now()): PotProgress {
@@ -54,6 +71,12 @@ object PotStatus {
         }
         val due = nextDue(pot, today)
         val needed = target - balancePaise
+
+        if (hasNoDueDate(pot)) {
+            val state = if (needed <= 0) PotState.Reached
+            else PotState.Saving(needed, pot.monthlyPaise.takeIf { it > 0 }?.let { (needed + it - 1) / it })
+            return PotProgress(target, null, state)
+        }
 
         val state: PotState = when {
             needed <= 0 -> PotState.Ready

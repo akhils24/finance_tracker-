@@ -292,7 +292,8 @@ private fun PotsTab(vm: MoneyViewModel, onEdit: (Long) -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     Note(
                         buildString {
-                            append("${Money.format(p.pot.monthlyPaise)} a month · ${p.pot.cadence.label.lowercase()}")
+                            if (p.pot.monthlyPaise > 0) append("${Money.format(p.pot.monthlyPaise)} a month · ")
+                            append(if (PotStatus.hasNoDueDate(p.pot)) "saving up, no due date" else p.pot.cadence.label.lowercase())
                             progress.nextDue?.let { append(" · next due ${it.format(dateFmt)}") }
                             append(" · in ${p.accountName}")
                         },

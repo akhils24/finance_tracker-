@@ -42,7 +42,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.personal.fintrack.capture.CaptureStatus
 import com.personal.fintrack.container
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.personal.fintrack.data.Repository
 import com.personal.fintrack.data.model.PotWithBalance
 import com.personal.fintrack.domain.DashboardData
@@ -72,10 +75,22 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Alignment
+import com.personal.fintrack.domain.PotState
+import com.personal.fintrack.ui.plan.CategoryBudgetRow
+import com.personal.fintrack.ui.plan.PlanState
+import com.personal.fintrack.ui.plan.ProgressLine
+import com.personal.fintrack.ui.plan.budgetColor
+import com.personal.fintrack.ui.plan.planState
 import java.time.Instant
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
 import java.time.ZoneOffset
 
-class DashboardViewModel(repo: Repository) : ViewModel() {
+class DashboardViewModel(private val repo: Repository) : ViewModel() {
     val period = MutableStateFlow(Period.of(PeriodType.MONTH))
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -89,18 +104,42 @@ class DashboardViewModel(repo: Repository) : ViewModel() {
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    val reviewCount: StateFlow<Int> = repo.reviewCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
     val pots: StateFlow<List<PotWithBalance>> =
         repo.potsWithBalance().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** This calendar month's plan — drives the hero card and category limits. */
+    val plan: StateFlow<PlanState?> = planState(repo, YearMonth.now())
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DashboardScreen(onAdd: () -> Unit, onOpenTxn: (Long) -> Unit, onSeeAll: () -> Unit, onOpenPots: () -> Unit) {
+fun DashboardScreen(
+    onAdd: () -> Unit,
+    onOpenTxn: (Long) -> Unit,
+    onSeeAll: () -> Unit,
+    onOpenPots: () -> Unit,
+    onOpenReview: () -> Unit,
+    onOpenCapture: () -> Unit,
+    onOpenPlan: () -> Unit,
+) {
     val repo = LocalContext.current.container.repo
     val vm: DashboardViewModel = viewModel { DashboardViewModel(repo) }
     val period by vm.period.collectAsStateWithLifecycle()
     val data by vm.data.collectAsStateWithLifecycle()
     val pots by vm.pots.collectAsStateWithLifecycle()
+    val reviewCount by vm.reviewCount.collectAsStateWithLifecycle()
+    val plan by vm.plan.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var smsOk by remember { mutableStateOf(CaptureStatus.smsAllowed(context)) }
+    var notifOk by remember { mutableStateOf(CaptureStatus.notificationsAllowed(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        smsOk = CaptureStatus.smsAllowed(context)
+        notifOk = CaptureStatus.notificationsAllowed(context)
+    }
     var showRangePicker by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -108,7 +147,6 @@ fun DashboardScreen(onAdd: () -> Unit, onOpenTxn: (Long) -> Unit, onSeeAll: () -
             TopAppBar(title = {
                 Column {
                     Text("FinTrack", style = MaterialTheme.typography.titleLarge)
-                    Text(period.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             })
         },
@@ -122,26 +160,52 @@ fun DashboardScreen(onAdd: () -> Unit, onOpenTxn: (Long) -> Unit, onSeeAll: () -
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val ps = plan
+            if (ps == null) {
+                item { Row(Modifier.fillMaxWidth().padding(48.dp), horizontalArrangement = Arrangement.Center) { CircularProgressIndicator() } }
+            } else {
+                item { HeroCard(ps, onOpenPlan) }
+                item {
+                    NeedsAttention(
+                        smsOk = smsOk, notifOk = notifOk, reviewCount = reviewCount, state = ps, pots = pots,
+                        onSetup = onOpenCapture, onReview = onOpenReview, onPlan = onOpenPlan, onPots = onOpenPots,
+                    )
+                }
+                item { LimitsCard(ps, onOpenPlan) }
+                val recent = ps.rows.filter { it.txn.timestamp <= System.currentTimeMillis() }.take(5)
+                if (recent.isNotEmpty()) {
+                    item {
+                        SectionCard("Recent", action = { TextButton(onClick = onSeeAll) { Text("See all") } }) {
+                            Column {
+                                recent.forEach { row -> TxnListItem(row, onClick = { onOpenTxn(row.txn.id) }, showDate = true) }
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(PeriodType.entries) { type ->
-                        FilterChip(
-                            selected = period.type == type,
-                            onClick = {
-                                if (type == PeriodType.CUSTOM) showRangePicker = true
-                                else vm.period.value = Period.of(type)
-                            },
-                            label = { Text(type.label) },
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Breakdown · ${period.label}", style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(PeriodType.entries) { type ->
+                            FilterChip(
+                                selected = period.type == type,
+                                onClick = {
+                                    if (type == PeriodType.CUSTOM) showRangePicker = true
+                                    else vm.period.value = Period.of(type)
+                                },
+                                label = { Text(type.label) },
+                            )
+                        }
                     }
                 }
             }
             val d = data
-            if (d == null) {
-                item { Row(Modifier.fillMaxWidth().padding(48.dp), horizontalArrangement = Arrangement.Center) { CircularProgressIndicator() } }
-            } else {
-                item { SummaryCard(d) }
-                item { AccountsCard(d) }
+            if (d != null) {
                 if (d.byCategory.isEmpty()) {
                     item {
                         EmptyState(
@@ -150,20 +214,13 @@ fun DashboardScreen(onAdd: () -> Unit, onOpenTxn: (Long) -> Unit, onSeeAll: () -
                         )
                     }
                 } else {
+                    item { SummaryCard(d) }
                     item { CategoryCard(d) }
+                    item { AccountsCard(d) }
                     if (d.byApp.isNotEmpty()) item { AppsCard(d) }
                 }
-                if (pots.isNotEmpty()) item { PotsCard(pots, onOpenPots) }
-                if (d.recent.isNotEmpty()) {
-                    item {
-                        SectionCard("Recent", action = { TextButton(onClick = onSeeAll) { Text("See all") } }) {
-                            Column {
-                                d.recent.forEach { row -> TxnListItem(row, onClick = { onOpenTxn(row.txn.id) }, showDate = true) }
-                            }
-                        }
-                    }
-                }
             }
+            if (pots.isNotEmpty()) item { PotsCard(pots, onOpenPots) }
         }
     }
 
@@ -195,7 +252,7 @@ fun DashboardScreen(onAdd: () -> Unit, onOpenTxn: (Long) -> Unit, onSeeAll: () -
 @Composable
 private fun SummaryCard(d: DashboardData) {
     val money = LocalMoneyColors.current
-    SectionCard("Spent") {
+    SectionCard("Summary") {
         Text(Money.format(d.spentPaise), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
         d.changePct?.let { pct ->
             val up = pct > 0
@@ -308,6 +365,177 @@ private fun PotsCard(pots: List<PotWithBalance>, onOpen: () -> Unit) {
                     fraction = progress.fraction(p.balancePaise),
                     color = p.pot.color,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroCard(s: PlanState, onOpenPlan: () -> Unit) {
+    val p = s.plan
+    val money = LocalMoneyColors.current
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenPlan),
+    ) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    p.month.format(DateTimeFormatter.ofPattern("MMMM")), style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
+                )
+                Text("Plan ›", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            }
+            Row(verticalAlignment = Alignment.Bottom) {
+                Column(Modifier.weight(1f)) {
+                    Text("Spent", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(Money.format(p.spentPaise), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    val left = p.leftPaise
+                    Text(
+                        if (left != null && left < 0) "Over limit" else "Left to spend",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        when {
+                            left == null -> "Set limits"
+                            left < 0 -> Money.format(-left)
+                            else -> Money.format(left)
+                        },
+                        style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            left == null -> MaterialTheme.colorScheme.primary
+                            else -> budgetColor(p.fraction)
+                        },
+                    )
+                }
+            }
+            if (p.hasLimits) {
+                ProgressLine(p.fraction, budgetColor(p.fraction), 10.dp)
+                Text(
+                    buildString {
+                        append("${(p.fraction * 100).toInt()}% of ${Money.format(p.limitsTotalPaise)}")
+                        p.perDayPaise?.let { append(" · ${Money.format(it)}/day for ${p.daysLeft} days") }
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    "Give your categories a monthly limit to see what's left.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (p.potFundedPaise > 0) {
+                Text(
+                    "+ ${Money.format(p.potFundedPaise)} paid from pots (not counted)",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            val safe = s.safe
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Safe to spend", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                when {
+                    safe == null -> {}
+                    !safe.ready -> Text("Set balances", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                    else -> {
+                        val lower = p.leftPaise?.let { safe.totalPaise < it } == true
+                        Text(
+                            Money.format(safe.totalPaise) + if (lower) " ⚠️" else "",
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                            color = when {
+                                safe.totalPaise < 0 -> MaterialTheme.colorScheme.error
+                                lower -> money.warning
+                                else -> money.income
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Only shows when something needs the user: capture off, review items, balances, limits, pots. */
+@Composable
+private fun NeedsAttention(
+    smsOk: Boolean,
+    notifOk: Boolean,
+    reviewCount: Int,
+    state: PlanState,
+    pots: List<PotWithBalance>,
+    onSetup: () -> Unit,
+    onReview: () -> Unit,
+    onPlan: () -> Unit,
+    onPots: () -> Unit,
+) {
+    data class Item(val text: String, val action: String, val onClick: () -> Unit)
+    val items = buildList {
+        if (reviewCount > 0) {
+            add(Item("$reviewCount ${if (reviewCount == 1) "payment needs" else "payments need"} a quick check", "Review", onReview))
+        }
+        if (!smsOk || !notifOk) {
+            add(Item("Automatic capture is ${if (!smsOk && !notifOk) "off" else "partly off"}", "Set up", onSetup))
+        }
+        state.safe?.takeIf { !it.ready }?.let {
+            add(Item("Set balance: ${it.missingBalances.joinToString()}", "Plan", onPlan))
+        }
+        state.plan.categories.filter { it.limitPaise != null && it.spentPaise > it.limitPaise!! }.forEach {
+            add(Item("${it.category.icon} ${it.category.name} is ${Money.format(it.spentPaise - it.limitPaise!!)} over", "Plan", onPlan))
+        }
+        pots.forEach { p ->
+            when (val st = PotStatus.progress(p.pot, p.balancePaise).state) {
+                is PotState.Short, PotState.Overdue, is PotState.Behind ->
+                    add(Item("${p.pot.icon} ${p.pot.name}: ${potStateText(st)}", "Pots", onPots))
+                else -> {}
+            }
+        }
+    }
+    if (items.isEmpty()) return
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(
+                "Needs attention", style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(top = 8.dp),
+            )
+            items.forEach { item ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        item.text, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = item.onClick) { Text(item.action) }
+                }
+            }
+        }
+    }
+}
+
+/** Categories with a limit, most used first; nudges to set limits when there are none. */
+@Composable
+private fun LimitsCard(s: PlanState, onOpenPlan: () -> Unit) {
+    val limited = s.plan.categories.filter { it.limitPaise != null }
+    SectionCard("Category limits", action = { TextButton(onClick = onOpenPlan) { Text(if (limited.isEmpty()) "Set limits" else "All") } }) {
+        if (limited.isEmpty()) {
+            Text(
+                "No limits yet. Set a monthly limit for each category in Plan.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                limited.take(6).forEach { CategoryBudgetRow(it) }
+                if (limited.size > 6) {
+                    Text(
+                        "+ ${limited.size - 6} more in Plan", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

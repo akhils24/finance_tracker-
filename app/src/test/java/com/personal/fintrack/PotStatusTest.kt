@@ -5,6 +5,7 @@ import com.personal.fintrack.data.model.PotCadence
 import com.personal.fintrack.domain.PotState
 import com.personal.fintrack.domain.PotStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -51,5 +52,21 @@ class PotStatusTest {
     @Test fun `short shortly before due`() {
         val p = yearly(2_000, 20_000, today.plusDays(20))
         assertEquals(PotState.Short(5_000_00), PotStatus.progress(p, 15_000_00, today).state)
+    }
+
+    @Test fun `save-up pot shows progress and months to go, never short`() {
+        val emergency = Pot(accountId = 1, name = "Emergency", icon = "🆘", color = 0, cadence = PotCadence.SAVE_UP,
+            monthlyPaise = 5_000_00, targetPaise = 50_000_00)
+        assertNull(PotStatus.nextDue(emergency, today))
+        assertEquals(PotState.Saving(32_000_00, 7), PotStatus.progress(emergency, 18_000_00, today).state)
+        assertEquals(PotState.Reached, PotStatus.progress(emergency, 50_000_00, today).state)
+        // No monthly amount → no estimate.
+        assertEquals(PotState.Saving(50_000_00, null), PotStatus.progress(emergency.copy(monthlyPaise = 0), 0, today).state)
+    }
+
+    @Test fun `yearly pot with the due date switched off behaves like save-up`() {
+        val noDate = yearly(2_000, 20_000, today).copy(dueEpochDay = null)
+        assertTrue(PotStatus.hasNoDueDate(noDate))
+        assertTrue(PotStatus.progress(noDate, 0, today).state is PotState.Saving)
     }
 }

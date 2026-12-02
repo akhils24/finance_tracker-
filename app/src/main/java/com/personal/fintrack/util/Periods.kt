@@ -71,6 +71,7 @@ object Dates {
     private val timeFmt = DateTimeFormatter.ofPattern("h:mm a")
 
     fun localDate(millis: Long): LocalDate = Instant.ofEpochMilli(millis).atZone(Period.zone).toLocalDate()
+    fun startOfDay(date: LocalDate): Long = date.atStartOfDay(Period.zone).toInstant().toEpochMilli()
 
     fun dayHeader(date: LocalDate): String {
         val today = LocalDate.now()

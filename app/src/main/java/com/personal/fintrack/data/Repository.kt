@@ -17,6 +17,9 @@ import com.personal.fintrack.data.model.Txn
 import com.personal.fintrack.data.model.TxnKind
 import com.personal.fintrack.data.model.TxnRow
 import com.personal.fintrack.data.model.TxnSource
+import com.personal.fintrack.data.model.TxnStatus
+import com.personal.fintrack.data.model.RawMessage
+import com.personal.fintrack.capture.AccountHint
 import kotlinx.coroutines.flow.Flow
 import java.time.LocalDate
 
@@ -46,6 +49,10 @@ class Repository(private val db: AppDatabase, private val demoPrefs: SharedPrefe
     fun allPeople(): Flow<List<Person>> = people.observeAll()
     fun potsWithBalance(): Flow<List<PotWithBalance>> = pots.observeWithBalance()
     fun allPots(): Flow<List<Pot>> = pots.observeAll()
+    fun reviewRows(): Flow<List<TxnRow>> = txns.observeReviewRows()
+    fun reviewCount(): Flow<Int> = txns.observeReviewCount()
+    fun lastCaptured(): Flow<Long?> = db.rawMessages().observeLastCaptured()
+    suspend fun rawForTxn(id: Long): List<RawMessage> = db.rawMessages().forTxn(id)
 
     // ---- Seed ----
     suspend fun ensureSeeded() = db.withTransaction {
@@ -67,7 +74,11 @@ class Repository(private val db: AppDatabase, private val demoPrefs: SharedPrefe
         shares: List<SplitShare> = emptyList(),
         allocations: List<PotAllocation> = emptyList(),
     ): Long = db.withTransaction {
-        val saved = txn.copy(updatedAt = System.currentTimeMillis())
+        // Saving from the editor means the user has checked it: confirm, and learn the account's digits
+        // if the captured message named an account we couldn't match.
+        val before = if (txn.id != 0L) txns.get(txn.id) else null
+        learnAccountDigits(before?.accountHint, txn.accountId)
+        val saved = txn.copy(updatedAt = System.currentTimeMillis(), status = TxnStatus.CONFIRMED, accountHint = null)
         val returned = txns.upsert(saved)
         val id = if (txn.id != 0L) txn.id else returned
         splits.deleteForTxn(id)
@@ -80,7 +91,9 @@ class Repository(private val db: AppDatabase, private val demoPrefs: SharedPrefe
         id
     }
 
+    /** Deleting an auto-captured transaction keeps its messages (marked ignored) so they aren't captured again. */
     suspend fun deleteTxn(id: Long) = db.withTransaction {
+        db.rawMessages().unlinkTxn(id)
         splits.deleteForTxn(id)
         pots.deleteAllocationsForTxn(id)
         txns.delete(id)
@@ -98,10 +111,37 @@ class Repository(private val db: AppDatabase, private val demoPrefs: SharedPrefe
         val categoryId = txn.categoryId ?: return
         if (payee.isEmpty() || txn.kind == TxnKind.TRANSFER || txn.kind.needsPerson) return
         val existing = rules.find(payee)
-        if (existing?.categoryId != categoryId) {
-            rules.upsert(MerchantRule(id = existing?.id ?: 0, pattern = payee, categoryId = categoryId))
+        val potId = txn.potId ?: existing?.potId
+        if (existing?.categoryId != categoryId || existing.potId != potId) {
+            rules.upsert(MerchantRule(id = existing?.id ?: 0, pattern = payee, categoryId = categoryId, potId = potId))
         }
     }
+
+    private suspend fun learnAccountDigits(hint: String?, accountId: Long) {
+        val digits = AccountHint.decode(hint)?.last4 ?: return
+        val account = accounts.get(accountId) ?: return
+        if (account.last4 == null) accounts.upsert(account.copy(last4 = digits))
+    }
+
+    // ---- Review inbox ----
+
+    /** Accept an auto-captured transaction as it is (optionally on a different account). */
+    suspend fun confirmTxn(id: Long, accountId: Long? = null) = db.withTransaction {
+        val t = txns.get(id) ?: return@withTransaction
+        val account = accountId ?: t.accountId
+        learnAccountDigits(t.accountHint, account)
+        txns.upsert(t.copy(accountId = account, status = TxnStatus.CONFIRMED, accountHint = null, updatedAt = System.currentTimeMillis()))
+        learnCategory(t)
+        // Other pending items naming the same unknown account now resolve too.
+        t.accountHint?.let { hint ->
+            txns.reviewRowsNow().filter { it.txn.accountHint == hint && it.txn.id != id }.forEach { other ->
+                txns.upsert(other.txn.copy(accountId = account, accountHint = null))
+            }
+        }
+    }
+
+    /** "Not a transaction": remove it, keep its messages marked ignored. */
+    suspend fun ignoreTxn(id: Long) = deleteTxn(id)
 
     // ---- Accounts ----
     suspend fun getAccount(id: Long): Account? = accounts.get(id)
@@ -125,6 +165,9 @@ class Repository(private val db: AppDatabase, private val demoPrefs: SharedPrefe
         val toSave = if (category.id == 0L) category.copy(sortOrder = categories.maxSortOrder() + 1) else category
         categories.upsert(toSave)
     }
+
+    /** Monthly limit for a category; null removes it. */
+    suspend fun setCategoryLimit(id: Long, limitPaise: Long?) = categories.setLimit(id, limitPaise?.takeIf { it > 0 })
 
     // ---- People ----
     suspend fun getPerson(id: Long): Person? = people.get(id)

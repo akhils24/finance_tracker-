@@ -82,6 +82,8 @@ class EditPotViewModel(private val repo: Repository, private val id: Long) : Vie
     var target by mutableStateOf("")
     var dueDay by mutableStateOf("")
     var dueDate by mutableStateOf<LocalDate?>(null)
+    /** Yearly / one-time pots: the due date is optional. */
+    var hasDueDate by mutableStateOf(true)
     var opening by mutableStateOf("")
     var archived by mutableStateOf(false)
     var showErrors by mutableStateOf(false)
@@ -99,6 +101,7 @@ class EditPotViewModel(private val repo: Repository, private val id: Long) : Vie
                 target = p.targetPaise?.let(Money::toInput).orEmpty()
                 dueDay = p.dueDay?.toString().orEmpty()
                 dueDate = p.dueEpochDay?.let(LocalDate::ofEpochDay)
+                hasDueDate = p.dueEpochDay != null
                 opening = if (p.openingPaise == 0L) "" else Money.toInput(p.openingPaise)
                 archived = p.archived
             }
@@ -108,13 +111,18 @@ class EditPotViewModel(private val repo: Repository, private val id: Long) : Vie
 
     val nameError get() = showErrors && name.isBlank()
     val accountError get() = showErrors && accountId == null
-    val monthlyError get() = showErrors && Money.parse(monthly) == null
+    /** Save-up pots may leave the monthly amount empty. */
+    private val monthlyPaise: Long?
+        get() = if (cadence == PotCadence.SAVE_UP && monthly.isBlank()) 0L else Money.parse(monthly)
+    val monthlyError get() = showErrors && monthlyPaise == null
     val targetError get() = showErrors && cadence != PotCadence.MONTHLY && Money.parse(target) == null
     val dueError
         get() = showErrors && when (cadence) {
             PotCadence.MONTHLY -> dueDay.toIntOrNull()?.takeIf { it in 1..31 } == null
-            else -> dueDate == null
+            PotCadence.YEARLY, PotCadence.ONCE -> hasDueDate && dueDate == null
+            PotCadence.SAVE_UP -> false
         }
+    private val datedPot get() = (cadence == PotCadence.YEARLY || cadence == PotCadence.ONCE) && hasDueDate
 
     suspend fun save(): Boolean {
         showErrors = true
@@ -123,10 +131,10 @@ class EditPotViewModel(private val repo: Repository, private val id: Long) : Vie
         repo.savePot(
             base.copy(
                 accountId = accountId!!, name = name.trim(), icon = icon.trim().ifEmpty { "🫙" }, color = color,
-                categoryId = categoryId, cadence = cadence, monthlyPaise = Money.parse(monthly)!!,
+                categoryId = categoryId, cadence = cadence, monthlyPaise = monthlyPaise!!,
                 targetPaise = if (cadence == PotCadence.MONTHLY) null else Money.parse(target),
                 dueDay = if (cadence == PotCadence.MONTHLY) dueDay.toIntOrNull() else null,
-                dueEpochDay = if (cadence == PotCadence.MONTHLY) null else dueDate?.toEpochDay(),
+                dueEpochDay = if (datedPot) dueDate?.toEpochDay() else null,
                 openingPaise = Money.parseAllowZero(opening) ?: 0L,
                 archived = archived,
             ),
@@ -185,19 +193,30 @@ fun EditPotScreen(id: Long, onDone: () -> Unit) {
                 )
             }
 
-            Text("How often is it paid?", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("What kind of pot?", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 PotCadence.entries.forEachIndexed { i, c ->
                     SegmentedButton(
                         selected = vm.cadence == c, onClick = { vm.cadence = c },
                         shape = SegmentedButtonDefaults.itemShape(i, PotCadence.entries.size),
-                    ) { Text(c.label) }
+                    ) { Text(c.short, maxLines = 1) }
                 }
             }
+            Text(
+                vm.cadence.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             OutlinedTextField(
                 value = vm.monthly, onValueChange = { vm.monthly = it.filter { c -> c.isDigit() || c == '.' || c == ',' } },
-                label = { Text(if (vm.cadence == PotCadence.MONTHLY) "Monthly payment" else "Set aside each month") },
+                label = {
+                    Text(
+                        when (vm.cadence) {
+                            PotCadence.MONTHLY -> "Monthly payment"
+                            PotCadence.SAVE_UP -> "Set aside each month (optional)"
+                            else -> "Set aside each month"
+                        },
+                    )
+                },
                 prefix = { Text("₹ ") }, isError = vm.monthlyError, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             )
@@ -212,18 +231,28 @@ fun EditPotScreen(id: Long, onDone: () -> Unit) {
             } else {
                 OutlinedTextField(
                     value = vm.target, onValueChange = { vm.target = it.filter { c -> c.isDigit() || c == '.' || c == ',' } },
-                    label = { Text("Amount to pay") }, prefix = { Text("₹ ") }, isError = vm.targetError, singleLine = true,
-                    supportingText = { Text("e.g. ₹20,000 for the yearly premium") },
+                    label = { Text(if (vm.cadence == PotCadence.SAVE_UP) "Target amount" else "Amount to pay") },
+                    prefix = { Text("₹ ") }, isError = vm.targetError, singleLine = true,
+                    supportingText = {
+                        Text(if (vm.cadence == PotCadence.SAVE_UP) "e.g. ₹50,000 for an emergency fund" else "e.g. ₹20,000 for the yearly premium")
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedButton(onClick = { pickDate = true }, modifier = Modifier.fillMaxWidth()) {
+                if (vm.cadence != PotCadence.SAVE_UP) {
+                    SwitchRow(
+                        "Has a due date",
+                        if (vm.hasDueDate) "Warns you if the pot will be short in time" else "Just saving up — no warnings, only progress",
+                        vm.hasDueDate,
+                    ) { vm.hasDueDate = it }
+                }
+                if (vm.cadence != PotCadence.SAVE_UP && vm.hasDueDate) OutlinedButton(onClick = { pickDate = true }, modifier = Modifier.fillMaxWidth()) {
                     Text(
                         vm.dueDate?.let { "📅  Due on " + it.format(DateTimeFormatter.ofPattern("d MMM yyyy")) }
                             ?: "📅  Pick due date",
                         color = if (vm.dueError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     )
                 }
-                if (vm.cadence == PotCadence.YEARLY) {
+                if (vm.cadence == PotCadence.YEARLY && vm.hasDueDate) {
                     Text(
                         "After each year's payment the due date moves forward a year automatically.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -10,3 +10,6 @@ keystore.properties
 .kotlin/
 captures/
 html-app/*
+
+# Personal screenshots used as parser samples — contain real financial data
+photos/

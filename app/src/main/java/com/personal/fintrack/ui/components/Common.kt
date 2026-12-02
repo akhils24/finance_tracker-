@@ -132,6 +132,7 @@ fun txnTitle(row: TxnRow): String {
 fun TxnListItem(row: TxnRow, onClick: () -> Unit, showDate: Boolean = false) {
     val t = row.txn
     val subtitle = buildString {
+        if (t.status == com.personal.fintrack.data.model.TxnStatus.NEEDS_REVIEW) append("⚠️ Review · ")
         when {
             t.kind == TxnKind.TRANSFER -> append("${row.accountName} → ${row.counterAccountName ?: "?"}")
             t.kind.needsPerson -> append(row.accountName)

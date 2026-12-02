@@ -121,6 +121,9 @@ interface CategoryDao {
     @Query("SELECT COALESCE(MAX(sortOrder), 0) FROM categories")
     suspend fun maxSortOrder(): Int
 
+    @Query("UPDATE categories SET monthlyLimitPaise = :limitPaise WHERE id = :id")
+    suspend fun setLimit(id: Long, limitPaise: Long?)
+
     @Insert
     suspend fun insertAll(list: List<Category>)
 
@@ -160,6 +163,19 @@ interface TxnDao {
     @Query("SELECT categoryId FROM transactions WHERE LOWER(payeeName) = LOWER(:payee) AND categoryId IS NOT NULL ORDER BY timestamp DESC LIMIT 1")
     suspend fun lastCategoryForPayee(payee: String): Long?
 
+    /** Possible duplicates of a captured message: same amount, nearby in time. */
+    @Query("SELECT * FROM transactions WHERE amountPaise = :amountPaise AND timestamp BETWEEN :from AND :to")
+    suspend fun candidates(amountPaise: Long, from: Long, to: Long): List<Txn>
+
+    @Query("$TXN_ROW_SELECT WHERE t.status = 'NEEDS_REVIEW' ORDER BY t.timestamp DESC")
+    fun observeReviewRows(): Flow<List<TxnRow>>
+
+    @Query("$TXN_ROW_SELECT WHERE t.status = 'NEEDS_REVIEW'")
+    suspend fun reviewRowsNow(): List<TxnRow>
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE status = 'NEEDS_REVIEW'")
+    fun observeReviewCount(): Flow<Int>
+
     @Query("DELETE FROM transactions WHERE source = 'DEMO'")
     suspend fun deleteDemo(): Int
 
@@ -173,10 +189,34 @@ interface TxnDao {
     suspend fun clear()
 }
 
+/** (transactionId, source) pairs for the raw messages merged into some transactions. */
+data class RawLink(val transactionId: Long, val source: com.personal.fintrack.data.model.TxnSource)
+
 @Dao
 interface RawMessageDao {
     @Query("SELECT * FROM raw_messages")
     suspend fun all(): List<RawMessage>
+
+    @Insert
+    suspend fun insert(raw: RawMessage): Long
+
+    @Query("SELECT COUNT(*) FROM raw_messages WHERE fingerprint = :fingerprint AND receivedAt >= :since")
+    suspend fun countFingerprintSince(fingerprint: String, since: Long): Int
+
+    @Query("UPDATE raw_messages SET transactionId = :txnId, parseStatus = 'PARSED' WHERE id = :rawId")
+    suspend fun link(rawId: Long, txnId: Long)
+
+    @Query("UPDATE raw_messages SET transactionId = NULL, parseStatus = 'IGNORED' WHERE transactionId = :txnId")
+    suspend fun unlinkTxn(txnId: Long)
+
+    @Query("SELECT transactionId, source FROM raw_messages WHERE transactionId IN (:txnIds)")
+    suspend fun linksFor(txnIds: List<Long>): List<RawLink>
+
+    @Query("SELECT * FROM raw_messages WHERE transactionId = :txnId ORDER BY receivedAt")
+    suspend fun forTxn(txnId: Long): List<RawMessage>
+
+    @Query("SELECT MAX(receivedAt) FROM raw_messages")
+    fun observeLastCaptured(): Flow<Long?>
 
     @Insert
     suspend fun insertAll(list: List<RawMessage>)

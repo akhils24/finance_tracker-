@@ -3,7 +3,7 @@
 A private, fully offline Android app that automatically captures every spend made via UPI, cards and
 wallets, and turns it into bank-wise / category-wise summaries, budgets and insights.
 
-Status: **Phase 1.1 built — awaiting phone testing** (2026-11-30)
+Status: **Phase 3a built — awaiting phone testing** (2026-12-01). Phase 2a built; phone testing pending (needs real message samples). Next: 3b.
 
 ---
 
@@ -197,17 +197,103 @@ Import bank/card statement → "142 matched ✓, 3 missing (→ review), 1 not i
 | **1 — Core** ✅ | Project setup, encrypted DB & data model, accounts (banks, cards, credit line, cash), categories, manual entry, transactions list, dashboard (account/category/app totals, income, cash flow), app lock, backup/restore, demo data | APK + emulator screenshots |
 | **1.1 — Fixes, splits, pots** | Opening-balance-not-set state, overpaid-card display, clearer labels, realistic demo; splits & people (incl. write-off); pots & reserved accounts | APK |
 | **2 — Auto-capture** | SMS receiver + inbox sweep + history import, parsers (SBI, HDFC bank, HDFC card, slice), notification listener (GPay, BHIM, PayZapp, slice, Gmail), de-dup, review inbox, balances from SMS, onboarding & health check, battery verification | APK on phone |
-| **3 — Planning** | Budgets & safe-to-spend, recurring/subscriptions, bill reminders, large-spend & unknown-debit alerts, QR scan & tag | APK |
+| **3 — Planning** | See §11. 3a: salary→next month, category limits, monthly plan, safe-to-spend, new home layout, Plan tab, 3 pot kinds · 3b: recurring, reminders, alerts, month-end review · 3c: QR scan & tag | APK per step |
 | **4 — Polish** | Widget, QS tile, insights screens, goals, tags, receipts, statement import & reconciliation, CSV/Excel export, privacy mode, net worth, weekly summary | APK |
 
-## 9. Inputs still needed from the user
-- [ ] Masked sample SMS: SBI (UPI debit, credit); HDFC (UPI debit, credit, Pixel Play card spend); slice (any)
-- [ ] Notification screenshots: Google Pay, BHIM, PayZapp, slice
-- [ ] Sample HDFC alert email notification (Gmail preview)
-- [ ] (Phase 4) Sample statements: SBI, HDFC, Pixel Play, slice
+## 9. Message samples (anonymised copies live in `ParsersTest.kt`; originals in git-ignored `photos/`)
+- [x] HDFC bank SMS: UPI sent (`AD-HDFCBK-T`), UPI credit (`JX-HDFCBK-S`) — no "Avl Bal" in HDFC SMS
+- [x] HDFC InstaAlerts emails (Gmail): UPI debit / credit — same UPI ref as the SMS
+- [x] HDFC Pixel Play card: SMS (`VM-HDFCBK-S`, has time), email, PayZapp notification — no UPI ref, merged by amount+card+time
+- [x] Google Pay "X paid you ₹…" notification (no ref, no account)
+- [x] BHIM — uses HDFC; covered by HDFC SMS/email (shown as "UPI (app unknown)" without a BHIM notification)
+- [x] slice "₹… withdrawn from Emergency fund" — user: not a transaction, ignored
+- [ ] slice UPI payment (notification/SMS) — generic parser → review inbox until then
+- [ ] SBI debit SMS (pot premium) — generic parser → review inbox until then
+- [ ] (Phase 4) statements: SBI, HDFC, Pixel Play, slice
 
 ## 10. Build environment (Fedora dev machine)
 - JDK 21 (system has JDK 25 — install 21 alongside for Gradle/AGP compatibility)
 - Android SDK command-line tools, platform, build-tools, platform-tools (`adb`)
 - ~8–10 GB free disk for SDK + Gradle caches (+ ~5 GB if using the emulator)
 - Install on phone via `adb install` (USB debugging) or by copying the APK
+
+## 11. Phase 3 — Planning (agreed 2026-12-01)
+
+Hard rule throughout: money in pot accounts (SBI, slice Savings) is **never** spendable, and pot-funded
+spends never use up budgets.
+
+### 11.1 How a month works
+- **Salary → next month.** An INCOME txn categorised *Salary* that arrives in the **last 5 days** of a month
+  counts as the **next** month's income (salary lands on the last working day). Earlier → same month
+  (covers a late salary on the 1st/2nd). Stored per txn as `incomeMonth`; shown as "Counts for: January",
+  user-editable.
+- **Budget month = calendar month.**
+- **Monthly plan:** Income (salary for the month) − pot set-aside − bills/subscriptions = available to spend;
+  compared against the sum of category limits → unplanned/savings (red if over-planned).
+- **Pot set-aside:** planned = sum of pots' monthly amounts; actual = transfers into SBI + slice since that
+  month's salary arrived. Mismatch → "₹X moved but not assigned to a pot" prompt. (Exact transfer amount
+  not fixed yet — the app shows actuals so it can be settled.)
+
+### 11.2 Spendable money & safe-to-spend
+| Money | Treatment |
+|---|---|
+| HDFC + cash | spendable |
+| SBI, slice Savings | pot accounts — excluded (both marked reserved by the user) |
+| Pixel Play, slice Credit | outstanding is subtracted immediately (it must be repaid) |
+
+```
+  HDFC + cash
+− outstanding on credit cards / credit line
+− next month's salary already received (minus pot transfers already made from it)
+− bills still due this month
+= Safe to spend (₹/day for the rest of the month)
+```
+Missing inputs (balance not set) → "Set balance to see this", never a guess. Tap → breakdown.
+
+### 11.3 Budgets
+- Limit **per category**, set by the user; the monthly limit is their **sum** (no separate overall number).
+- Counts my share of splits, minus refunds; excludes transfers, pot-funded spends, excluded categories.
+- Spend in categories without a limit shown separately.
+- Per category: spent/limit bar, pace warning ("on track to overspend by ₹X").
+- Month-end review suggests limit changes from actuals; user accepts/ignores each.
+
+### 11.4 Home screen (top → bottom)
+1. Month hero: **Spent** (large) beside **Left to spend**, bar (green / amber ≥80% / red over "₹X over"),
+   ₹/day for remaining days, Safe-to-spend line (amber if lower than Left to spend), "Plan ›".
+2. Needs attention (only when non-empty): review count, card repayment due, over-limit categories,
+   capture permissions off.
+3. Category limits (spent/limit bars).
+4. Recent transactions.
+5. Coming up (next 7 days).
+6. Week | Month | Year chips → by account, by payment app.
+7. Pots (last).
+
+New bottom tab **Plan**: Home · Transactions · Plan · Money · Settings — monthly plan, category limits,
+recurring payments, month-end review.
+
+### 11.5 Pot kinds
+| Kind | Example | Fields |
+|---|---|---|
+| Due every month | Term insurance | monthly amount, debit day |
+| Due on a date (yearly / one-time) | Health, cover policy | target, **optional** date, monthly amount |
+| Save up to a target (no date) | Emergency, phone | target, optional monthly amount |
+
+Save-up pots show progress + "about N months to go"; "🎯 Reached" when full; never Short/Overdue.
+Existing pots migrate unchanged.
+
+### 11.6 Recurring, reminders, alerts (3b)
+- Recurring: auto-detected (same payee, ±10% amount, weekly/monthly/yearly gap, ≥2 occurrences) → user
+  confirms; manual add; captured payment marks paid & rolls next date; price change flagged.
+- Reminders at **10:00** via one inexact alarm for the next reminder only (rescheduled on boot):
+  - card: repay full statement amount **the day after statement date**; second reminder 2 days before
+    due date only if unpaid;
+  - recurring: 1 day before; pots: Short near due date; 1st of month "plan ready"; after salary
+    "move ₹P to pots".
+- Alerts at capture time: large spend **> ₹2,000**, unrecognised debit, category 80% / 100%, pot-account
+  debit not matching a pot. Each toggleable.
+- New permission: POST_NOTIFICATIONS.
+
+### 11.7 QR scan & tag (3c)
+ZXing (offline, no ML Kit/telemetry) + CameraX; CAMERA permission used only while scanning. Scan →
+amount + category → hand off via `upi://pay` → captured payment matched by payee VPA / amount / time,
+category applied and learned.
